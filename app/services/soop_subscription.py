@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import json
@@ -8,6 +9,7 @@ import re
 import threading
 import time
 from dataclasses import dataclass, field
+from hashlib import sha256
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -23,9 +25,11 @@ logger = logging.getLogger(__name__)
 BROAD_STREAM_ASSIGN_URL = "https://livestream-manager.sooplive.com/broad_stream_assign.html"
 CHANNEL_API_URL = "https://live.sooplive.com/afreeca/player_live_api.php"
 PRIVATE_AUTH_URL = "https://live.sooplive.com/api/private_auth.php"
+ACCOUNT_INFO_URL = "https://afevent2.sooplive.com/api/get_private_info.php"
 LOGIN_URL = "https://login.sooplive.com/app/LoginAction.php"
 LOGIN_REQUIRED_RESULT = -6
 LOGIN_RESULT_OK = 1
+ACCOUNT_LOGIN_RETRY_SEC = 60
 SUBSCRIPTION_PROXY_REFRESH_MARGIN_SEC = 25
 SUBSCRIPTION_PROXY_UNKNOWN_EXPIRY_REFRESH_SEC = 30
 CLOUDFRONT_COOKIE_NAMES = {
@@ -63,6 +67,66 @@ def has_subscription_plus_hint(payload: dict[str, Any]) -> bool:
         return int(payload.get("subscriptionOnly") or 0) > 0
     except TypeError, ValueError:
         return False
+
+
+class SoopAccountSession:
+    """Reuse SOOP's account cookies across recording attempts."""
+
+    def __init__(self) -> None:
+        self._lock = asyncio.Lock()
+        self._credentials: tuple[str, bytes] | None = None
+        self._login_cookies: dict[str, str] = {}
+        self._next_login_at = 0.0
+
+    async def get_cookies(
+        self,
+        *,
+        cookies_txt_path: str | None,
+        username: str | None,
+        password: str | None,
+        headers: dict[str, str],
+        timeout_sec: float = 20.0,
+    ) -> tuple[dict[str, str], str]:
+        file_cookies = await run_blocking(load_soop_cookie_file, cookies_txt_path)
+        credentials = (
+            (username, sha256(password.encode()).digest()) if username and password else None
+        )
+        async with self._lock:
+            if credentials != self._credentials:
+                self._credentials = credentials
+                self._login_cookies.clear()
+                self._next_login_at = 0.0
+
+            if not username or not password:
+                return file_cookies, "cookies_txt" if file_cookies else "none"
+
+            if file_cookies and await _account_session_valid(
+                file_cookies, headers=headers, timeout_sec=timeout_sec
+            ) is not False:
+                return file_cookies, "cookies_txt"
+
+            if self._login_cookies and await _account_session_valid(
+                self._login_cookies, headers=headers, timeout_sec=timeout_sec
+            ) is not False:
+                return self._login_cookies.copy(), "username_password"
+
+            self._login_cookies.clear()
+            if time.monotonic() < self._next_login_at:
+                return {}, "none"
+
+            self._next_login_at = time.monotonic() + ACCOUNT_LOGIN_RETRY_SEC
+            try:
+                self._login_cookies = await _create_direct_login_cookies(
+                    username=username,
+                    password=password,
+                    headers=headers,
+                    timeout_sec=timeout_sec,
+                )
+            except httpx.HTTPError:
+                logger.warning("SOOP 계정 로그인 요청에 실패했습니다.")
+
+            source = "username_password" if self._login_cookies else "none"
+            return self._login_cookies.copy(), source
 
 
 class SubscriptionPlusHlsProxy:
@@ -329,141 +393,80 @@ async def resolve_subscription_plus_stream(
     broad_no: int,
     stream_password: str | None,
     preferred_quality: str,
-    cookies_txt_path: str | None,
-    username: str | None,
-    password: str | None,
+    cookies: dict[str, str],
+    auth_source: str,
     proxy_url: str | None,
     timeout_sec: float = 20.0,
-) -> SubscriptionPlusStream | None:
-    cookies = await run_blocking(load_soop_cookie_file, cookies_txt_path)
+) -> SubscriptionPlusStream:
     headers = build_soop_browser_headers(user_id=user_id, broad_no=broad_no)
-    auth_source = "cookies_txt" if cookies else "none"
-    login_attempted = False
-
-    if not cookies and username and password:
-        login_attempted = True
-        login_cookies = await _create_direct_login_cookies(
-            username=username,
-            password=password,
-            headers=headers,
-            timeout_sec=timeout_sec,
+    client_kwargs = _build_client_kwargs(
+        cookies=cookies,
+        headers=headers,
+        proxy_url=proxy_url,
+        timeout_sec=timeout_sec,
+    )
+    async with httpx.AsyncClient(**client_kwargs) as client:
+        channel_info = await _fetch_channel_info(
+            client,
+            user_id=user_id,
+            broad_no=broad_no,
+            stream_password=stream_password,
+            preferred_quality=preferred_quality,
         )
-        if login_cookies:
-            cookies.update(login_cookies)
-            auth_source = "username_password"
 
-    for _ in range(2):
-        client_kwargs = _build_client_kwargs(
-            cookies=cookies,
-            headers=headers,
-            proxy_url=proxy_url,
-            timeout_sec=timeout_sec,
-        )
-        async with httpx.AsyncClient(**client_kwargs) as client:
-            channel_info = await _fetch_channel_info(
+        channel_result = _channel_result(channel_info)
+        if channel_result == LOGIN_REQUIRED_RESULT:
+            raise SubscriptionPlusResolveError(
+                "구독플러스 방송 재생 정보 확인에 로그인이 필요합니다. 인증 설정을 확인해주세요."
+            )
+        if channel_result != 1:
+            raise SubscriptionPlusResolveError(
+                f"구독플러스 방송 재생 정보 확인에 실패했습니다. SOOP RESULT={channel_result}."
+            )
+
+        if not _is_subscription_plus_channel(channel_info):
+            return await _resolve_subscription_live_hls_stream(
                 client,
+                channel_info=channel_info,
                 user_id=user_id,
                 broad_no=broad_no,
                 stream_password=stream_password,
-                preferred_quality=preferred_quality,
-            )
-
-            if _channel_result(channel_info) != 1:
-                if username and password and not login_attempted:
-                    login_attempted = True
-                    login_cookies = await _create_direct_login_cookies(
-                        username=username,
-                        password=password,
-                        headers=headers,
-                        timeout_sec=timeout_sec,
-                    )
-                    if login_cookies:
-                        cookies.update(login_cookies)
-                        auth_source = "username_password"
-                        continue
-                raise _build_channel_info_error(
-                    channel_info,
-                    username_password_configured=bool(username and password),
-                    login_attempted=login_attempted,
-                )
-
-            if not _is_subscription_plus_channel(channel_info):
-                try:
-                    return await _resolve_subscription_live_hls_stream(
-                        client,
-                        channel_info=channel_info,
-                        user_id=user_id,
-                        broad_no=broad_no,
-                        stream_password=stream_password,
-                        auth_source=auth_source,
-                        browser_headers=headers,
-                    )
-                except SubscriptionPlusResolveError:
-                    if username and password and not login_attempted:
-                        login_attempted = True
-                        login_cookies = await _create_direct_login_cookies(
-                            username=username,
-                            password=password,
-                            headers=headers,
-                            timeout_sec=timeout_sec,
-                        )
-                        if login_cookies:
-                            cookies.update(login_cookies)
-                            auth_source = "username_password"
-                            continue
-                    raise
-
-            ts_url = str(channel_info.get("TS") or "").strip()
-            if not ts_url:
-                raise SubscriptionPlusResolveError(
-                    "구독플러스 방송으로 감지됐지만 TS 재생 URL이 없습니다."
-                )
-
-            private_auth = await _authorize_private_stream(
-                client,
-                user_id=user_id,
-                broad_no=broad_no,
-                ts_url=ts_url,
-            )
-            private_result = _parse_int(private_auth.get("result"))
-            if private_result != 1:
-                if username and password and not login_attempted:
-                    login_attempted = True
-                    login_cookies = await _create_direct_login_cookies(
-                        username=username,
-                        password=password,
-                        headers=headers,
-                        timeout_sec=timeout_sec,
-                    )
-                    if login_cookies:
-                        cookies.update(login_cookies)
-                        auth_source = "username_password"
-                        continue
-                raise SubscriptionPlusResolveError("구독플러스 방송 CDN 인증에 실패했습니다.")
-
-            authorized_cookies = _cookies_from_private_auth(client, private_auth)
-            missing = sorted(CLOUDFRONT_COOKIE_NAMES - set(authorized_cookies))
-            if missing:
-                raise SubscriptionPlusResolveError(
-                    "구독플러스 방송 CDN 인증 쿠키가 없습니다: " + ", ".join(missing)
-                )
-
-            return SubscriptionPlusStream(
-                url=ts_url,
-                cookies=authorized_cookies,
+                auth_source=auth_source,
                 browser_headers=headers,
-                metadata={
-                    "resolver": "soop_subscription_plus",
-                    "auth_source": auth_source,
-                    "ts_type": str(channel_info.get("TS_TYPE") or ""),
-                    "p_min_tier": channel_info.get("P_MIN_TIER"),
-                    "tier_type": channel_info.get("TIER_TYPE"),
-                    "sub_pay_count": channel_info.get("SUB_PAY_CNT"),
-                    "private_auth_result": private_result,
-                },
             )
 
-    raise SubscriptionPlusResolveError("구독플러스 방송 인증 재시도에 실패했습니다.")
+        ts_url = str(channel_info.get("TS") or "").strip()
+        private_auth = await _authorize_private_stream(
+            client,
+            user_id=user_id,
+            broad_no=broad_no,
+            ts_url=ts_url,
+        )
+        private_result = _parse_int(private_auth.get("result"))
+        if private_result != 1:
+            raise SubscriptionPlusResolveError("구독플러스 방송 CDN 인증에 실패했습니다.")
+
+        authorized_cookies = _cookies_from_private_auth(client, private_auth)
+        missing = sorted(CLOUDFRONT_COOKIE_NAMES - set(authorized_cookies))
+        if missing:
+            raise SubscriptionPlusResolveError(
+                "구독플러스 방송 CDN 인증 쿠키가 없습니다: " + ", ".join(missing)
+            )
+
+        return SubscriptionPlusStream(
+            url=ts_url,
+            cookies=authorized_cookies,
+            browser_headers=headers,
+            metadata={
+                "resolver": "soop_subscription_plus",
+                "auth_source": auth_source,
+                "ts_type": str(channel_info.get("TS_TYPE") or ""),
+                "p_min_tier": channel_info.get("P_MIN_TIER"),
+                "tier_type": channel_info.get("TIER_TYPE"),
+                "sub_pay_count": channel_info.get("SUB_PAY_CNT"),
+                "private_auth_result": private_result,
+            },
+        )
 
 
 async def _resolve_subscription_live_hls_stream(
@@ -659,52 +662,30 @@ async def _create_direct_login_cookies(
         return _cookies_to_dict(client.cookies)
 
 
-async def create_direct_soop_login_cookies(
+async def _account_session_valid(
+    cookies: dict[str, str],
     *,
-    username: str | None,
-    password: str | None,
-    user_id: str,
-    broad_no: int,
-    timeout_sec: float = 20.0,
-) -> dict[str, str]:
-    username_value = str(username or "").strip()
-    password_value = str(password or "")
-    if not username_value or not password_value:
-        return {}
-
-    return await _create_direct_login_cookies(
-        username=username_value,
-        password=password_value,
-        headers=build_soop_browser_headers(user_id=user_id, broad_no=broad_no),
-        timeout_sec=timeout_sec,
-    )
-
-
-def _build_channel_info_error(
-    channel_info: dict[str, Any],
-    *,
-    username_password_configured: bool,
-    login_attempted: bool,
-) -> SubscriptionPlusResolveError:
-    channel_result = _channel_result(channel_info)
-    if channel_result == LOGIN_REQUIRED_RESULT:
-        if username_password_configured and login_attempted:
-            return SubscriptionPlusResolveError(
-                "구독플러스 방송 재생 정보 확인에 로그인이 필요하지만 "
-                "username/password로 로그인 쿠키를 만들지 못했습니다."
+    headers: dict[str, str],
+    timeout_sec: float,
+) -> bool | None:
+    try:
+        async with httpx.AsyncClient(
+            **_build_client_kwargs(
+                cookies=cookies, headers=headers, proxy_url=None, timeout_sec=timeout_sec
             )
-        return SubscriptionPlusResolveError(
-            "구독플러스 방송 재생 정보 확인에 로그인이 필요합니다. "
-            "cookies.txt를 설정하거나 username/password를 저장해주세요."
-        )
+        ) as client:
+            response = await client.get(ACCOUNT_INFO_URL)
+        if response.status_code == httpx.codes.UNAUTHORIZED:
+            return False
+        response.raise_for_status()
+        data = response.json()
+    except (httpx.HTTPError, ValueError):
+        # An unavailable session check is not evidence that the cookies were revoked.
+        return None
 
-    hint = "시청 권한이 있는 cookies.txt 또는 username/password를 확인해주세요."
-    if username_password_configured and login_attempted:
-        hint = "username/password 로그인 후에도 권한 확인에 실패했습니다. 시청 권한을 확인해주세요."
-
-    return SubscriptionPlusResolveError(
-        f"구독플러스 방송 재생 정보 확인에 실패했습니다. SOOP RESULT={channel_result}. {hint}"
-    )
+    channel = data.get("CHANNEL") if isinstance(data, dict) else None
+    login_id = channel.get("LOGIN_ID") if isinstance(channel, dict) else None
+    return bool(login_id.strip()) if isinstance(login_id, str) else None
 
 
 def _cookies_to_dict(

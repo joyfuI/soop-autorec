@@ -21,12 +21,11 @@ from app.models import settings as settings_model
 from app.services.filename_renderer import FilenameRenderer
 from app.services.playback_url import build_playback_url
 from app.services.soop_subscription import (
+    SoopAccountSession,
     SubscriptionPlusHlsProxy,
     SubscriptionPlusResolveError,
     build_soop_browser_headers,
-    create_direct_soop_login_cookies,
     has_subscription_plus_hint,
-    load_soop_cookie_file,
     resolve_subscription_plus_stream,
 )
 from app.utils.asyncio import run_blocking
@@ -94,6 +93,7 @@ class RecorderManager:
     ) -> None:
         self.settings = settings
         self._filename_renderer = FilenameRenderer(settings.timezone)
+        self._soop_account = SoopAccountSession()
         self._handles: dict[int, RecordingHandle] = {}
         self._finalize_tasks: set[asyncio.Task[None]] = set()
         self._finalizing_recording_ids: set[int] = set()
@@ -525,20 +525,24 @@ class RecorderManager:
             proxy_settings = await run_blocking(settings_model.get_proxy_settings, self.settings)
             resolver_proxy_url = str(proxy_settings.get("proxy_url") or "").strip() or None
             auth = await run_blocking(settings_model.get_auth_credentials, self.settings)
-            subscription_stream = None
+            browser_headers = build_soop_browser_headers(user_id=user_id, broad_no=broad_no)
+            stream_password = str(channel.get("stream_password") or "").strip()
+            cookies, auth_source = await self._soop_account.get_cookies(
+                cookies_txt_path=str(auth.get("cookies_txt_path") or "").strip() or None,
+                username=str(auth.get("username") or "").strip() or None,
+                password=str(auth.get("password") or "") or None,
+                headers=browser_headers,
+            )
             if has_subscription_plus_hint(payload):
                 subscription_stream = await resolve_subscription_plus_stream(
                     user_id=user_id,
                     broad_no=broad_no,
-                    stream_password=str(channel.get("stream_password") or "").strip() or None,
+                    stream_password=stream_password or None,
                     preferred_quality=quality,
-                    cookies_txt_path=str(auth.get("cookies_txt_path") or "").strip() or None,
-                    username=str(auth.get("username") or "").strip() or None,
-                    password=str(auth.get("password") or "") or None,
+                    cookies=cookies,
+                    auth_source=auth_source,
                     proxy_url=resolver_proxy_url,
                 )
-
-            if subscription_stream is not None:
                 subscription_proxy = SubscriptionPlusHlsProxy(
                     stream=subscription_stream,
                     user_id=user_id,
@@ -551,14 +555,14 @@ class RecorderManager:
                     "local_hls_proxy": True,
                 }
             else:
-                auth_args, auth_metadata = await self._build_auth_args(
-                    channel,
-                    auth=auth,
-                    user_id=user_id,
-                    broad_no=broad_no,
-                    proxy_url=resolver_proxy_url,
-                )
-                resolver_metadata.update(auth_metadata)
+                auth_args = self._build_http_cookie_args(cookies)
+                if stream_password:
+                    auth_args.extend(["--sooprec-stream-password", stream_password])
+                if auth_source == "username_password":
+                    resolver_metadata["auth_sources"] = ["direct_login_cookies"]
+                    resolver_metadata["direct_login_cookie_count"] = len(cookies)
+                elif cookies:
+                    resolver_metadata["auth_sources"] = [auth_source]
                 resolve_cmd = self._build_resolve_stream_url_cmd(
                     playback_url=playback_url,
                     quality=quality,
@@ -653,11 +657,7 @@ class RecorderManager:
             cmd = self._build_record_cmd(
                 input_url=stream_url,
                 temp_path=temp_path,
-                headers=(
-                    build_soop_browser_headers(user_id=user_id, broad_no=broad_no)
-                    if subscription_proxy is None
-                    else None
-                ),
+                headers=browser_headers if subscription_proxy is None else None,
             )
             process = await asyncio.create_subprocess_exec(
                 *cmd,
@@ -1259,6 +1259,7 @@ class RecorderManager:
         cmd = [
             self.settings.streamlink_binary,
             "--no-config",
+            "--no-plugin-cache",
             "--no-plugin-sideloading",
             "--plugin-dir",
             str(Path(__file__).resolve().parents[1] / "streamlink_plugins"),
@@ -1354,61 +1355,6 @@ class RecorderManager:
             )
         cmd.extend(["-i", input_url, "-c", "copy", str(temp_path)])
         return cmd
-
-    async def _build_auth_args(
-        self,
-        channel: dict[str, Any],
-        *,
-        auth: dict[str, str | None],
-        user_id: str,
-        broad_no: int,
-        proxy_url: str | None,
-    ) -> tuple[list[str], dict[str, Any]]:
-        args: list[str] = []
-        metadata: dict[str, Any] = {}
-        auth_sources: list[str] = []
-
-        username = str(auth.get("username") or "").strip()
-        password = str(auth.get("password") or "")
-        cookies_txt_path = str(auth.get("cookies_txt_path") or "").strip()
-        if cookies_txt_path:
-            cookie_args = self._build_http_cookie_args(
-                await run_blocking(load_soop_cookie_file, cookies_txt_path)
-            )
-            if cookie_args:
-                args.extend(cookie_args)
-                auth_sources.append("cookies_txt")
-
-        if username and password:
-            if proxy_url:
-                login_cookies = await create_direct_soop_login_cookies(
-                    username=username,
-                    password=password,
-                    user_id=user_id,
-                    broad_no=broad_no,
-                )
-                if login_cookies:
-                    args.extend(self._build_http_cookie_args(login_cookies))
-                    auth_sources.append("direct_login_cookies")
-                    metadata["direct_login_cookie_count"] = len(login_cookies)
-                else:
-                    logger.warning(
-                        "SOOP direct login did not produce cookies for %s/%s",
-                        user_id,
-                        broad_no,
-                    )
-            else:
-                args.extend(["--sooprec-username", username, "--sooprec-password", password])
-                auth_sources.append("streamlink_username_password")
-
-        stream_password = str(channel.get("stream_password") or "").strip()
-        if stream_password:
-            args.extend(["--sooprec-stream-password", stream_password])
-
-        if auth_sources:
-            metadata["auth_sources"] = auth_sources
-
-        return args, metadata
 
     def _build_http_cookie_args(self, cookies: dict[str, str]) -> list[str]:
         args: list[str] = []
