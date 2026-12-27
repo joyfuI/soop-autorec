@@ -5,21 +5,21 @@ description = "SOOP channel auto recording service"
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
-  "cryptography>=50.0.2",
-  "fastapi>=0.165.0",
-  "httpx>=0.28.1",
+  "cryptography>=51.0.1",
+  "fastapi>=0.168.5",
+  "httpx>=0.29.0",
   "jinja2>=3.1.6",
-  "pydantic-settings>=2.16.3",
-  "python-multipart>=0.0.34",
+  "pydantic-settings>=2.16.4",
+  "python-multipart>=0.0.37",
   "streamlink>=8.6.3",
-  "uvicorn[standard]>=0.54.0",
+  "uvicorn[standard]>=0.58.0",
 ]
 
 [dependency-groups]
 dev = [
   "pytest>=9.2.0",
   "pytest-asyncio>=1.5.0",
-  "ruff>=0.17.6",
+  "ruff>=0.17.8",
 ]
 
 [tool.uv]
