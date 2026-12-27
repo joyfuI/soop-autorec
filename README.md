@@ -21,14 +21,14 @@ cd soop-autorec
 
 ## Docker 실행
 
-Docker와 Docker Compose가 필요합니다. 저장소의 [docker-compose.yml](docker-compose.yml)을 그대로 사용하면 로컬 [Dockerfile](Dockerfile)로 런타임 이미지를 빌드합니다.
+Docker와 Docker Compose가 필요합니다. 저장소의 [compose.yaml](compose.yaml)을 그대로 사용하면 로컬 [Dockerfile](Dockerfile)로 런타임 이미지를 빌드합니다.
 
 ```bash
 docker compose up -d --build
 docker compose logs -f app
 ```
 
-포트와 컨테이너 환경변수는 `docker-compose.yml`에서 변경합니다. 현재 Compose는 `.env`에서 `APP_SECRET_KEY`만 참조하며, 나머지 앱 설정은 Compose의 `environment` 값이 적용됩니다.
+포트와 컨테이너 환경변수는 `compose.yaml`에서 변경합니다. 현재 Compose는 `.env`에서 `APP_SECRET_KEY`만 참조하며, 나머지 앱 설정은 Compose의 `environment` 값이 적용됩니다.
 
 미리 빌드된 `ghcr.io/joyfui/soop-autorec:latest` 이미지를 사용하려면 같은 Compose 파일의 `app` 서비스에서 `build` 블록을 제거하고 `image: ghcr.io/joyfui/soop-autorec:latest`를 지정한 뒤 `docker compose up -d`로 실행합니다. 포트·데이터 볼륨·재시작 정책은 기존 설정을 사용합니다.
 

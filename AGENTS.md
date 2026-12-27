@@ -16,7 +16,7 @@
 | [app/schemas/](app/schemas/), [app/routers/](app/routers/), [app/templates/](app/templates/) | API 입력·출력, UI 요청과 표시 동작 |
 | [app/services/filename_renderer.py](app/services/filename_renderer.py), [app/utils/](app/utils/) | 파일명 변수, 경로 문자 정리, 시간대 처리 |
 | [app/config.py](app/config.py), [.env.example](.env.example) | 런타임 설정과 고정 데이터 경로 |
-| [Dockerfile](Dockerfile), [docker-compose.yml](docker-compose.yml), [docker-entrypoint.sh](docker-entrypoint.sh) | 런타임 이미지, 데이터 마운트, 부팅 시 코드·환경 준비 |
+| [Dockerfile](Dockerfile), [compose.yaml](compose.yaml), [docker-entrypoint.sh](docker-entrypoint.sh) | 런타임 이미지, 데이터 마운트, 부팅 시 코드·환경 준비 |
 | [pyproject.toml](pyproject.toml), [uv.lock](uv.lock) | Python·의존성·개발 도구·ruff 설정 |
 
 SOOP endpoint·인증 단계·timeout·갱신 간격은 해당 서비스 코드가 원본입니다. Docker 버전은 Dockerfile, 마이그레이션 내역은 `app/db.py`에서 확인하며 여기에 값이나 과거 변경 목록을 복제하지 않습니다.
