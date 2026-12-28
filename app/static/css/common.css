@@ -99,3 +99,17 @@ table {
 .mono {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
+
+.status {
+  display: inline-block;
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 0.78rem;
+  border: 1px solid var(--line);
+}
+
+.status.standby_drm {
+  color: #6b21a8;
+  border-color: #d8b4fe;
+  background: #faf5ff;
+}

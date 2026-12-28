@@ -11,7 +11,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from app.config import Settings
 from app.models import channel as channel_model
@@ -28,6 +28,7 @@ from app.services.soop_subscription import (
     has_subscription_plus_hint,
     resolve_subscription_plus_stream,
 )
+from app.streamlink_plugins.sooprec import DrmProtectedError
 from app.utils.asyncio import run_blocking
 from app.utils.sanitize import sanitize_filename_component
 from app.utils.time import now_utc
@@ -56,7 +57,7 @@ class EnsureRecordingResult:
     started: bool
     recording_id: int
     error: str | None = None
-    standby_no_stream: bool = False
+    standby_status: Literal["standby_no_stream", "standby_drm"] | None = None
     finalizing: bool = False
 
 
@@ -570,37 +571,18 @@ class RecorderManager:
                     proxy_url=resolver_proxy_url,
                 )
                 stream_url = await self._resolve_stream_url(resolve_cmd)
-        except SubscriptionPlusResolveError as exc:
-            error_message = str(exc)
+        except (StreamUrlNotReadyError, DrmProtectedError) as exc:
+            if isinstance(exc, DrmProtectedError):
+                standby_status = "standby_drm"
+                standby_message = exc.messages[str(exc)]
+            else:
+                standby_status = "standby_no_stream"
+                standby_message = str(exc)
             await run_blocking(
                 recording_model.update_recording_fields,
                 self.settings,
                 recording_id,
-                status="failed",
-                error_message=error_message,
-            )
-            await run_blocking(
-                event_log_model.add_event_log,
-                self.settings,
-                level="error",
-                event_type="record_start_failed",
-                channel_id=channel_id,
-                recording_id=recording_id,
-                message=error_message,
-            )
-            return EnsureRecordingResult(
-                active=False,
-                started=False,
-                recording_id=recording_id,
-                error=error_message,
-            )
-        except StreamUrlNotReadyError as exc:
-            standby_message = str(exc)
-            await run_blocking(
-                recording_model.update_recording_fields,
-                self.settings,
-                recording_id,
-                status="standby_no_stream",
+                status=standby_status,
                 error_message=standby_message,
             )
             return EnsureRecordingResult(
@@ -608,7 +590,7 @@ class RecorderManager:
                 started=False,
                 recording_id=recording_id,
                 error=standby_message,
-                standby_no_stream=True,
+                standby_status=standby_status,
             )
         except ValueError as exc:
             error_message = str(exc)
@@ -1310,6 +1292,9 @@ class RecorderManager:
                 stream_url = line.strip()
 
         if process.returncode != 0 or not stream_url:
+            code = stream_url.removeprefix("error: ")
+            if code in DrmProtectedError.messages:
+                raise DrmProtectedError(code)
             reason = "streamlink로 스트림 URL 해석에 실패했습니다."
             if stderr_tail:
                 reason = f"{reason} stderr: {stderr_tail}"

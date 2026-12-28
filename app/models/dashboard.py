@@ -16,7 +16,9 @@ def fetch_dashboard_summary(settings: Settings) -> dict[str, int]:
             FROM channels
             WHERE last_broad_no IS NOT NULL
               AND offline_streak = 0
-              AND last_status IN ('online', 'recording', 'standby_no_stream', 'stopping', 'error')
+              AND last_status IN (
+                'online', 'recording', 'standby_no_stream', 'standby_drm', 'stopping', 'error'
+              )
             """
         ).fetchone()["count"]
         recording_channels = conn.execute(

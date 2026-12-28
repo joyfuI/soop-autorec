@@ -245,7 +245,7 @@ async def retry_dashboard_channel(
         return _build_redirect("/", error="채널을 찾을 수 없습니다.")
 
     status = str(channel.get("last_status") or "")
-    if status not in {"standby_no_stream", "error", "online"}:
+    if status not in {"standby_no_stream", "standby_drm", "error", "online"}:
         return _build_redirect(
             "/",
             error=f"재시도 가능한 상태가 아닙니다: {channel['user_id']}",

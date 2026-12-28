@@ -236,10 +236,12 @@ def update_status_if_current_broadcast(
             SET {", ".join(set_parts)}
             WHERE id = ?
               AND last_broad_no = ?
+              AND NOT (last_status = 'offline' AND offline_streak > 0)
               AND EXISTS (
                 SELECT 1 FROM recordings
                 WHERE id = ? AND channel_id = channels.id
-                  AND (? NOT IN ('recording', 'starting', 'standby_no_stream') OR status = ?)
+                  AND (? NOT IN ('recording', 'starting', 'standby_no_stream', 'standby_drm')
+                       OR status = ?)
               )
               AND NOT EXISTS (
                 SELECT 1 FROM recordings WHERE channel_id = channels.id AND id > ?
@@ -280,6 +282,7 @@ def mark_recording_error_if_current_broadcast(
                 'stopping',
                 'remuxing',
                 'standby_no_stream',
+                'standby_drm',
                 'error'
               )
             """,

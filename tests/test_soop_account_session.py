@@ -109,7 +109,7 @@ async def test_recording_retries_share_the_account_login_across_resolvers(tmp_pa
     recording = {"id": 1, "channel_id": 1, "broad_no": 1}
     for _ in range(2):
         result = await manager.ensure_recording(channel=channel, recording=recording, payload={})
-        assert result.standby_no_stream
+        assert result.standby_status == "standby_no_stream"
     subscription = await manager.ensure_recording(
         channel=channel, recording=recording, payload={"subscriptionOnly": 1}
     )

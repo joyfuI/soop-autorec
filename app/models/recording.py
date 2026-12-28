@@ -13,6 +13,7 @@ REUSABLE_LIVE_RECORDING_STATUSES = (
     "recording",
     "stopping",
     "standby_no_stream",
+    "standby_drm",
 )
 
 RECORDING_COLUMNS = (

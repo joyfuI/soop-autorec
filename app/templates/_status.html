@@ -1,0 +1,24 @@
+{% set status_labels = {
+  "offline": "오프라인",
+  "online": "온라인",
+  "recording": "녹화 중",
+  "standby_no_stream": "방송 대기(스트림 미준비)",
+  "standby_drm": "DRM 해제 대기",
+  "error": "오류",
+  "stopping": "중지 중",
+  "starting": "시작 중",
+  "remuxing": "리먹싱 중",
+  "completed": "완료",
+  "failed": "실패",
+  "partial": "부분 완료",
+  "interrupted": "중단됨"
+} %}
+
+{% macro render_status(status, badge=false) -%}
+  {%- set label = status_labels.get(status, status) -%}
+  {%- if badge or status == "standby_drm" -%}
+    <span class="status {{ status }}">{{ label }}</span>
+  {%- else -%}
+    {{ label }}
+  {%- endif -%}
+{%- endmacro %}

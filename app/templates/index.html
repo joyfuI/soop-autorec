@@ -84,13 +84,6 @@
       th { color: var(--muted); font-weight: 600; font-size: 0.8rem; }
       .channel-status-table td { vertical-align: middle; }
       td.mono { vertical-align: middle; }
-      .status {
-        display: inline-block;
-        border-radius: 999px;
-        padding: 2px 8px;
-        font-size: 0.78rem;
-        border: 1px solid var(--line);
-      }
       .status.recording { color: var(--accent); border-color: #99f6e4; background: #f0fdfa; }
       .status.standby_no_stream { color: var(--warn); border-color: #fcd34d; background: #fffbeb; }
       .status.error { color: var(--error); border-color: #fecaca; background: #fef2f2; }
@@ -103,7 +96,7 @@
   </head>
   <body>
     <div class="wrap">
-      {% set status_labels = {"offline":"&#50724;&#54532;&#46972;&#51064;","online":"&#50728;&#46972;&#51064;","recording":"&#45433;&#54868; &#51473;","standby_no_stream":"&#48169;&#49569; &#45824;&#44592;(&#49828;&#53944;&#47548; &#48120;&#51456;&#48708;)","error":"&#50724;&#47448;","stopping":"&#51473;&#51648; &#51473;","starting":"&#49884;&#51089; &#51473;","remuxing":"&#47532;&#47673;&#49905; &#51473;","completed":"&#50756;&#47308;","failed":"&#49892;&#54056;","partial":"&#48512;&#48516; &#50756;&#47308;","interrupted":"&#51473;&#45800;&#46120;"} %}
+      {% from "_status.html" import render_status %}
       {% set level_labels = {"info":"정보","warning":"경고","error":"오류"} %}
       {% set event_type_labels = {
         "startup_recovery":"시작 복구",
@@ -119,6 +112,8 @@
         "record_start_failed":"녹화 시작 실패",
         "stream_url_unavailable":"스트림 URL 대기",
         "stream_url_recovered":"스트림 URL 복구",
+        "drm_detected":"DRM 감지",
+        "drm_recovered":"DRM 해제",
         "recordings_cleanup":"녹화 이력 정리"
       } %}
       {% macro render_time_value(value) -%}
@@ -194,11 +189,7 @@
                     <td class="mono">{{ channel.id }}</td>
                     <td>{{ channel.user_id }}</td>
                     <td>{{ channel.display_name or "-" }}</td>
-                    <td>
-                      <span class="status {{ channel.last_status }}">
-                        {{ status_labels.get(channel.last_status, channel.last_status)|safe }}
-                      </span>
-                    </td>
+                    <td>{{ render_status(channel.last_status, badge=true) }}</td>
                     <td class="mono">{{ "-" if channel.last_status == "offline" else (channel.last_broad_no or "-") }}</td>
                     <td class="mono">{{ render_time_value(channel.last_probe_at) }}</td>
                     <td class="action-cell">
@@ -210,7 +201,7 @@
                         <form method="post" action="/dashboard/channels/{{ channel.id }}/retry" class="action-form">
                           <button type="submit" class="btn-mini warn">&#49884;&#51089;</button>
                         </form>
-                      {% elif channel.last_status in ["standby_no_stream", "error"] %}
+                      {% elif channel.last_status in ["standby_no_stream", "standby_drm", "error"] %}
                         <form method="post" action="/dashboard/channels/{{ channel.id }}/retry" class="action-form">
                           <button type="submit" class="btn-mini warn">&#51116;&#49884;&#46020;</button>
                         </form>
@@ -277,7 +268,7 @@
                     <td class="mono">{{ rec.id }}</td>
                     <td>{{ rec.user_id }}</td>
                     <td class="mono">{{ rec.broad_no }}</td>
-                    <td>{{ status_labels.get(rec.status, rec.status)|safe }}</td>
+                    <td>{{ render_status(rec.status) }}</td>
                     <td class="mono">{{ render_time_value(rec.detected_at) }}</td>
                     <td class="mono">{{ render_time_value(rec.recording_stopped_at) }}</td>
                   </tr>

@@ -18,6 +18,7 @@ from urllib.parse import urlencode, urljoin, urlparse
 
 import httpx
 
+from app.streamlink_plugins.sooprec import check_drm
 from app.utils.asyncio import run_blocking
 
 logger = logging.getLogger(__name__)
@@ -573,6 +574,7 @@ async def _fetch_channel_aid(
     except ValueError as exc:
         raise SubscriptionPlusResolveError("SOOP AID 재생 정보 응답이 JSON이 아닙니다.") from exc
 
+    check_drm(data)
     channel_info = data.get("CHANNEL") if isinstance(data, dict) else None
     if not isinstance(channel_info, dict) or _channel_result(channel_info) != 1:
         raise SubscriptionPlusResolveError("SOOP AID 재생 정보 확인에 실패했습니다.")
@@ -859,6 +861,7 @@ async def _fetch_channel_info(
     except ValueError as exc:
         raise SubscriptionPlusResolveError("SOOP 재생 정보 응답이 JSON이 아닙니다.") from exc
 
+    check_drm(data)
     channel_info = data.get("CHANNEL") if isinstance(data, dict) else None
     if not isinstance(channel_info, dict):
         raise SubscriptionPlusResolveError("SOOP 재생 정보 응답에 CHANNEL이 없습니다.")

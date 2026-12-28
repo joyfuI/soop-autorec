@@ -247,17 +247,7 @@ class Supervisor:
                     payload={"broad_no": broad_no},
                 )
 
-            await self._log_live_status_transition(
-                channel=channel,
-                recording_id=recording_id,
-                broad_no=broad_no,
-                prior_status=prior_status,
-                prior_broad_no=prior_broad_no,
-                next_status=next_status,
-                error=ensure_result.error,
-            )
-
-            await run_blocking(
+            updated = await run_blocking(
                 channel_model.update_status_if_current_broadcast,
                 self.settings,
                 channel_id,
@@ -266,6 +256,16 @@ class Supervisor:
                 last_status=next_status,
                 last_error=ensure_result.error,
             )
+            if updated:
+                await self._log_live_status_transition(
+                    channel=channel,
+                    recording_id=recording_id,
+                    broad_no=broad_no,
+                    prior_status=prior_status,
+                    prior_broad_no=prior_broad_no,
+                    next_status=next_status,
+                    error=ensure_result.error,
+                )
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # pragma: no cover
@@ -292,7 +292,7 @@ class Supervisor:
                         recording_model.update_recording_fields,
                         self.settings,
                         recording_id,
-                        only_statuses=("starting", "recording", "standby_no_stream"),
+                        only_statuses=("starting", "recording", "standby_no_stream", "standby_drm"),
                         status="failed",
                         error_message=error_message,
                     )
@@ -544,14 +544,15 @@ class Supervisor:
             recording=recording,
         )
         if existing_result is None:
+            rechecking_drm = prior_status == "standby_drm" and prior_broad_no == broad_no
             await run_blocking(
                 channel_model.update_probe_state,
                 self.settings,
                 channel_id,
-                last_status="starting",
+                last_status="standby_drm" if rechecking_drm else "starting",
                 last_broad_no=broad_no,
                 last_probe_at=now_iso,
-                last_error=None,
+                last_error=channel.get("last_error") if rechecking_drm else None,
                 offline_streak=0,
             )
             self._schedule_recording_start(
@@ -615,20 +616,25 @@ class Supervisor:
     ) -> None:
         same_broadcast = prior_broad_no == broad_no
 
-        entering_standby = next_status == "standby_no_stream" and (
-            prior_status != "standby_no_stream" or not same_broadcast
-        )
-        if entering_standby:
+        if same_broadcast and prior_status == next_status:
+            return
+
+        if next_status in ("standby_no_stream", "standby_drm"):
+            drm = next_status == "standby_drm"
+            if drm:
+                message = f"{error} DRM 해제 후 녹화를 다시 시도합니다."
+            else:
+                message = (
+                    "방송은 감지됐지만 재생 URL을 아직 확인하지 못했습니다. 대기 후 재시도합니다."
+                )
             await run_blocking(
                 event_log_model.add_event_log,
                 self.settings,
                 level="warning",
-                event_type="stream_url_unavailable",
+                event_type="drm_detected" if drm else "stream_url_unavailable",
                 channel_id=int(channel["id"]),
                 recording_id=recording_id,
-                message=(
-                    "방송은 감지됐지만 재생 URL을 아직 확인하지 못했습니다. 대기 후 재시도합니다."
-                ),
+                message=message,
                 payload={
                     "broad_no": broad_no,
                     "error": error,
@@ -636,18 +642,24 @@ class Supervisor:
             )
             return
 
-        recovering_from_standby = (
-            next_status == "recording" and prior_status == "standby_no_stream" and same_broadcast
-        )
-        if recovering_from_standby:
+        if (
+            same_broadcast
+            and next_status == "recording"
+            and prior_status in ("standby_no_stream", "standby_drm")
+        ):
+            drm = prior_status == "standby_drm"
             await run_blocking(
                 event_log_model.add_event_log,
                 self.settings,
                 level="info",
-                event_type="stream_url_recovered",
+                event_type="drm_recovered" if drm else "stream_url_recovered",
                 channel_id=int(channel["id"]),
                 recording_id=recording_id,
-                message="재생 URL을 확보해 녹화를 다시 시작했습니다.",
+                message=(
+                    "DRM 해제 후 녹화를 시작했습니다."
+                    if drm
+                    else "재생 URL을 확보해 녹화를 다시 시작했습니다."
+                ),
                 payload={"broad_no": broad_no},
             )
 
@@ -748,8 +760,8 @@ class Supervisor:
     def _status_from_ensure_result(self, ensure_result: EnsureRecordingResult) -> str:
         if ensure_result.finalizing:
             return "remuxing"
-        if ensure_result.standby_no_stream:
-            return "standby_no_stream"
+        if ensure_result.standby_status:
+            return ensure_result.standby_status
         return "recording" if ensure_result.active else "error"
 
     def _is_manual_stop_hold_live(self, *, channel_id: int, broad_no: int) -> bool:
